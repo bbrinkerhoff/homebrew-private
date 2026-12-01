@@ -114,7 +114,13 @@ jobs:
 
       - name: Build OrcaSlicer Waves
         working-directory: orca
-        run: ./build_release_macos.sh -s -x -j 3 -a "${ARCH}" -t "${MACOS_TARGET}"
+        run: |
+          if ! ./build_release_macos.sh -s -x -j 3 -a "${ARCH}" -t "${MACOS_TARGET}"; then
+            echo "::group::Continuing past errors to list every failure"
+            (cd "build/${ARCH}" && cmake --build . --config Release -- -k 0 2>&1 | grep -E "error:|FAILED:" | sort -u) || true
+            echo "::endgroup::"
+            exit 1
+          fi
 
       - name: Build system preset cache
         working-directory: orca
