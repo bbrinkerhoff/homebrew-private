@@ -93,8 +93,9 @@ jobs:
           ORCA_VERSION=$(sed -n 's/^set(SoftFever_VERSION "\(.*\)")/\1/p' version.inc)
           SHORT_SHA=$(git rev-parse --short=8 HEAD)
           if [[ -z "$ORCA_VERSION" ]]; then echo "Could not read SoftFever_VERSION" >&2; exit 1; fi
-          # Fork version shown in the wave-overhang debug G-code header.
-          sed -i '' "s/^set(WAVE_OVERHANGS_VERSION \".*\")/set(WAVE_OVERHANGS_VERSION \"${ORCA_VERSION}-${SHORT_SHA}\")/" version.inc
+          # Fork version shown in the wave-overhang debug G-code header. Kept free of the
+          # commit hash: it lands in a header most files include, which would defeat ccache.
+          sed -i '' "s/^set(WAVE_OVERHANGS_VERSION \".*\")/set(WAVE_OVERHANGS_VERSION \"${ORCA_VERSION}\")/" version.inc
           grep WAVE_OVERHANGS_VERSION version.inc
           echo "version=${ORCA_VERSION}" >> "$GITHUB_OUTPUT"
           echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
@@ -102,7 +103,7 @@ jobs:
 
       - name: Install tools and free disk space
         run: |
-          brew install libtool ninja || true
+          brew install libtool ninja ccache || true
           df -h /
           avail_gib=$(df -g / | awk 'NR == 2 { print $4 }')
           if [ "$avail_gib" -lt 15 ]; then
@@ -111,6 +112,23 @@ jobs:
             sudo rm -rf ~/Library/Developer/CoreSimulator/Caches/*
             df -h /
           fi
+
+      - name: Restore compiler cache
+        uses: actions/cache/restore@v5
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: ccache-macos-15-${{ env.ARCH }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-macos-15-${{ env.ARCH }}-
+
+      - name: Configure compiler cache
+        run: |
+          mkdir -p "$RUNNER_TEMP/ccache"
+          echo "CCACHE_DIR=$RUNNER_TEMP/ccache" >> "$GITHUB_ENV"
+          export CCACHE_DIR="$RUNNER_TEMP/ccache"
+          ccache --set-config=max_size=4G
+          # The runner image may update Xcode; hash the compiler instead of trusting its mtime.
+          ccache --set-config=compiler_check=content
+          ccache -z
 
       - name: Build OrcaSlicer Waves
         working-directory: orca
@@ -121,6 +139,17 @@ jobs:
             echo "::endgroup::"
             exit 1
           fi
+
+      - name: Compiler cache stats
+        if: always()
+        run: ccache -s || true
+
+      - name: Save compiler cache
+        if: always()
+        uses: actions/cache/save@v5
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: ccache-macos-15-${{ env.ARCH }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Build system preset cache
         working-directory: orca
