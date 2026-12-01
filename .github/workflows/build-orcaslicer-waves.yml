@@ -1,0 +1,209 @@
+name: Build OrcaSlicer Waves
+
+# OrcaSlicer stable + dennisklappe/OrcaSlicer-WaveOverhangs, merged in
+# bbrinkerhoff/OrcaSlicer-Waves. A new Orca release needs a manual re-merge
+# there first, so this only runs on demand.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Branch, tag or commit of bbrinkerhoff/OrcaSlicer-Waves to build"
+        required: true
+        default: "waves-2.5.3"
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  SOURCE_REPO: bbrinkerhoff/OrcaSlicer-Waves
+  ARCH: arm64
+  MACOS_TARGET: "10.15"
+
+concurrency:
+  group: build-orcaslicer-waves
+  cancel-in-progress: false
+
+jobs:
+  deps:
+    runs-on: macos-15
+    timeout-minutes: 340
+    outputs:
+      cache-key: ${{ steps.key.outputs.cache-key }}
+      sha: ${{ steps.key.outputs.sha }}
+    steps:
+      - name: Checkout OrcaSlicer Waves source
+        uses: actions/checkout@v5
+        with:
+          repository: ${{ env.SOURCE_REPO }}
+          ref: ${{ inputs.ref }}
+          path: orca
+
+      - name: Compute deps cache key
+        id: key
+        working-directory: orca
+        run: |
+          echo "cache-key=macos-15-${ARCH}-orcaslicer-waves-deps-${{ hashFiles('orca/deps/**') }}" >> "$GITHUB_OUTPUT"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore cached deps
+        id: cache
+        uses: actions/cache@v5
+        with:
+          path: orca/deps/build/${{ env.ARCH }}
+          key: ${{ steps.key.outputs.cache-key }}
+
+      - name: Build deps
+        if: steps.cache.outputs.cache-hit != 'true'
+        working-directory: orca
+        run: |
+          brew install automake texinfo libtool pkgconf yasm nasm ninja || true
+          mkdir -p "deps/build/${ARCH}"
+          ./build_release_macos.sh -dx -j 3 -a "${ARCH}" -t "${MACOS_TARGET}"
+          # Keep only the installed deps, like upstream CI, so the cache stays small.
+          (cd "deps/build/${ARCH}" && find . -mindepth 1 -maxdepth 1 ! -name 'OrcaSlicer_dep' -exec rm -rf {} +)
+
+  app:
+    needs: deps
+    runs-on: macos-15
+    timeout-minutes: 340
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout tap
+        uses: actions/checkout@v5
+        with:
+          path: tap
+
+      - name: Checkout OrcaSlicer Waves source
+        uses: actions/checkout@v5
+        with:
+          repository: ${{ env.SOURCE_REPO }}
+          ref: ${{ needs.deps.outputs.sha }}
+          path: orca
+
+      - name: Restore cached deps
+        uses: actions/cache/restore@v5
+        with:
+          path: orca/deps/build/${{ env.ARCH }}
+          key: ${{ needs.deps.outputs.cache-key }}
+          fail-on-cache-miss: true
+
+      - name: Version
+        id: ver
+        working-directory: orca
+        run: |
+          ORCA_VERSION=$(sed -n 's/^set(SoftFever_VERSION "\(.*\)")/\1/p' version.inc)
+          SHORT_SHA=$(git rev-parse --short=8 HEAD)
+          if [[ -z "$ORCA_VERSION" ]]; then echo "Could not read SoftFever_VERSION" >&2; exit 1; fi
+          # Fork version shown in the wave-overhang debug G-code header.
+          sed -i '' "s/^set(WAVE_OVERHANGS_VERSION \".*\")/set(WAVE_OVERHANGS_VERSION \"${ORCA_VERSION}-${SHORT_SHA}\")/" version.inc
+          grep WAVE_OVERHANGS_VERSION version.inc
+          echo "version=${ORCA_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "tag=orcaslicer-waves-${ORCA_VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Install tools and free disk space
+        run: |
+          brew install libtool ninja || true
+          df -h /
+          avail_gib=$(df -g / | awk 'NR == 2 { print $4 }')
+          if [ "$avail_gib" -lt 15 ]; then
+            xcode=$(basename "$(cd "$(xcode-select -p)/../.." && pwd -P)")
+            sudo find /Applications -maxdepth 1 -type d -name "Xcode_*.app" ! -name "$xcode" -exec rm -rf {} +
+            sudo rm -rf ~/Library/Developer/CoreSimulator/Caches/*
+            df -h /
+          fi
+
+      - name: Build OrcaSlicer Waves
+        working-directory: orca
+        run: ./build_release_macos.sh -s -x -j 3 -a "${ARCH}" -t "${MACOS_TARGET}"
+
+      - name: Build system preset cache
+        working-directory: orca
+        run: ./scripts/build_preset_cache.sh -b "build/${ARCH}" "build/${ARCH}/OrcaSlicer/OrcaSlicer.app/Contents/Resources/profiles"
+
+      - name: Rename bundle, sign ad-hoc and create DMG
+        id: dmg
+        run: |
+          set -euo pipefail
+          SRC_APP="orca/build/${ARCH}/OrcaSlicer/OrcaSlicer.app"
+          STAGE="$RUNNER_TEMP/dmg"
+          APP="$STAGE/OrcaSlicer Waves.app"
+          rm -rf "$STAGE" && mkdir -p "$STAGE"
+          ditto "$SRC_APP" "$APP"
+
+          PLIST="$APP/Contents/Info.plist"
+          pb() { /usr/libexec/PlistBuddy -c "$1" "$PLIST"; }
+          pb "Set :CFBundleName OrcaSlicer Waves"
+          pb "Delete :CFBundleDisplayName" 2>/dev/null || true
+          pb "Add :CFBundleDisplayName string OrcaSlicer Waves"
+          pb "Delete :CFBundleIdentifier" 2>/dev/null || true
+          pb "Add :CFBundleIdentifier string com.orcaslicer.OrcaSlicerWaves"
+          pb "Print"
+
+          # The plist edit breaks the linker's ad-hoc signature; re-sign so it launches on Apple Silicon.
+          codesign --force --deep --sign - "$APP"
+          codesign --verify --deep --verbose=2 "$APP"
+
+          ln -s /Applications "$STAGE/Applications"
+          DMG="OrcaSlicer-Waves-${{ steps.ver.outputs.version }}-arm64.dmg"
+          hdiutil create -volname "OrcaSlicer Waves" -srcfolder "$STAGE" -ov -format UDZO "$GITHUB_WORKSPACE/$DMG"
+          echo "dmg=$DMG" >> "$GITHUB_OUTPUT"
+          echo "sha256=$(shasum -a 256 "$GITHUB_WORKSPACE/$DMG" | awk '{print $1}')" >> "$GITHUB_OUTPUT"
+
+      - name: Create release
+        working-directory: tap
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.ver.outputs.tag }}"
+          # Rebuilding the same Orca version replaces the previous release.
+          if gh release view "$TAG" &>/dev/null; then
+            gh release delete "$TAG" --yes --cleanup-tag
+          fi
+          git push origin ":refs/tags/${TAG}" 2>/dev/null || true
+          gh release create "$TAG" "$GITHUB_WORKSPACE/${{ steps.dmg.outputs.dmg }}" \
+            --target main \
+            --title "OrcaSlicer Waves ${{ steps.ver.outputs.version }}" \
+            --notes "OrcaSlicer ${{ steps.ver.outputs.version }} with wave-overhang printing, Apple Silicon.
+
+          Built from [${SOURCE_REPO}@${{ steps.ver.outputs.short_sha }}](https://github.com/${SOURCE_REPO}/tree/${{ needs.deps.outputs.sha }}) (OrcaSlicer ${{ steps.ver.outputs.version }} merged with [dennisklappe/OrcaSlicer-WaveOverhangs](https://github.com/dennisklappe/OrcaSlicer-WaveOverhangs)). Ad-hoc signed, not notarized."
+
+      - name: Update cask
+        working-directory: tap
+        run: |
+          set -euo pipefail
+          VERSION="${{ steps.ver.outputs.version }}"
+          SHA256="${{ steps.dmg.outputs.sha256 }}"
+          cat > Casks/orcaslicer-waves.rb <<EOF
+          cask "orcaslicer-waves" do
+            version "${VERSION}"
+            sha256 "${SHA256}"
+
+            url "https://github.com/bbrinkerhoff/homebrew-private/releases/download/orcaslicer-waves-#{version}/OrcaSlicer-Waves-#{version}-arm64.dmg"
+
+            name "OrcaSlicer Waves"
+            desc "OrcaSlicer with wave-overhang printing for support-free overhangs"
+            homepage "https://github.com/bbrinkerhoff/OrcaSlicer-Waves"
+
+            depends_on arch: :arm64
+
+            app "OrcaSlicer Waves.app"
+
+            zap trash: [
+              "~/Library/Application Support/OrcaSlicerWaveOverhangs",
+              "~/Library/Preferences/com.orcaslicer.OrcaSlicerWaves.plist",
+              "~/Library/Saved Application State/com.orcaslicer.OrcaSlicerWaves.savedState",
+            ]
+          end
+          EOF
+          cat Casks/orcaslicer-waves.rb
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add Casks/orcaslicer-waves.rb
+          if git diff --cached --quiet; then
+            echo "Cask unchanged."
+          else
+            git commit -m "chore: update orcaslicer-waves to ${VERSION}"
+            git pull --rebase origin main
+            git push
+          fi
