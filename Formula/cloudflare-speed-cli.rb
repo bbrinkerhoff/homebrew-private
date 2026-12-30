@@ -1,28 +1,28 @@
 class CloudflareSpeedCli < Formula
   desc "Terminal UI for internet speed tests via Cloudflare"
   homepage "https://github.com/kavehtehrani/cloudflare-speed-cli"
-  version "1.1.0"
+  version "1.1.1"
 
   # version and sha256 values are updated by .github/workflows/update-cloudflare-speed-cli.yml
   on_macos do
     on_arm do
       url "https://github.com/kavehtehrani/cloudflare-speed-cli/releases/download/v#{version}/cloudflare-speed-cli-aarch64-apple-darwin.tar.xz"
-      sha256 "a99873c0edc0585d6d64c7b0d92b888a4e8c8ca0fe3879ddd7d2832830236418"
+      sha256 "a25acff65dcfaec22c26b8536070b7c1dcb91a0bccb8c05fd2f6438e2c4a3b76"
     end
     on_intel do
       url "https://github.com/kavehtehrani/cloudflare-speed-cli/releases/download/v#{version}/cloudflare-speed-cli-x86_64-apple-darwin.tar.xz"
-      sha256 "732e52be255427962798408e1aaa9d4a73b75a8ad217887a234f3ddd3f6d721e"
+      sha256 "5f78029f4286152ac5a060b07270d8573dcaa51ac3b96be372362724332f4e70"
     end
   end
 
   on_linux do
     on_arm do
       url "https://github.com/kavehtehrani/cloudflare-speed-cli/releases/download/v#{version}/cloudflare-speed-cli-aarch64-unknown-linux-musl.tar.xz"
-      sha256 "fba3d432e7e380eb6120b29bc0bbc35e9b67bf1a1ea0293409e4e01e2d4a4b3e"
+      sha256 "561076c626092f5e6de8890ce05796c8d3ff712a6aeafe0e3debacb459f4be91"
     end
     on_intel do
       url "https://github.com/kavehtehrani/cloudflare-speed-cli/releases/download/v#{version}/cloudflare-speed-cli-x86_64-unknown-linux-musl.tar.xz"
-      sha256 "d7e2fedc0e2a2fa495e07dbf7bc4dbeb10b35e22acc9d0a894a8de756065f59a"
+      sha256 "892bd11363a6a0908a10b874976632d5af096b01e1e75d462726fbd7a8ade994"
     end
   end
 
